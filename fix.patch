@@ -1,30 +1,80 @@
 diff --git a/pkg/expression/constant.go b/pkg/expression/constant.go
-index 3dc6d53..6011828 100644
+index 3dc6d53..9957af6 100644
 --- a/pkg/expression/constant.go
 +++ b/pkg/expression/constant.go
-@@ -515,6 +515,16 @@ func (c *Constant) Equal(ctx EvalContext, b Expression) bool {
+@@ -515,6 +515,10 @@ func (c *Constant) Equal(ctx EvalContext, b Expression) bool {
  	if err1 != nil || err2 != nil {
  		return false
  	}
-+	// Binary literals of different byte widths (e.g. b'101010' -> 0x2A and
-+	// x'00002A' -> 0x00002A) compare equal by numeric value, because
-+	// Datum.Compare strips leading zero bytes via GetBinaryLiteral4Cmp. They
-+	// are still distinct constants producing different bytes, so expression
-+	// deduplication (e.g. combining identical MIN/MAX aggregates) must not
-+	// merge them. Compare the full bytes here, consistent with Datum.Equals
-+	// and Constant.Equals. See https://github.com/pingcap/tidb/issues/73843.
++	// Binary literals with different byte widths are distinct constants.
 +	if c.Value.Kind() == types.KindBinaryLiteral && y.Value.Kind() == types.KindBinaryLiteral {
 +		return slices.Equal(c.Value.GetBinaryLiteral(), y.Value.GetBinaryLiteral())
 +	}
  	con, err := c.Value.Compare(typeCtx(ctx), &y.Value, collate.GetBinaryCollator())
  	if err != nil || con != 0 {
  		return false
+diff --git a/pkg/expression/constant_test.go b/pkg/expression/constant_test.go
+index 31d9b2b..56fa701 100644
+--- a/pkg/expression/constant_test.go
++++ b/pkg/expression/constant_test.go
+@@ -559,6 +559,31 @@ func TestSpecificConstant(t *testing.T) {
+ 	require.Equal(t, null.RetType.GetDecimal(), 0)
+ }
+ 
++func TestConstantEqualBinaryLiteral(t *testing.T) {
++	ctx := mock.NewContext()
++	tests := []struct {
++		name        string
++		left, right []byte
++		equal       bool
++	}{
++		{name: "same bytes", left: []byte{0x2a}, right: []byte{0x2a}, equal: true},
++		{name: "leading zero", left: []byte{0x2a}, right: []byte{0x00, 0x2a}, equal: false},
++		{name: "different widths", left: []byte{0x2a}, right: []byte{0x00, 0x00, 0x2a}, equal: false},
++		{name: "all zero widths", left: []byte{0x00}, right: []byte{0x00, 0x00}, equal: false},
++		{name: "empty and zero", left: []byte{}, right: []byte{0x00}, equal: false},
++		{name: "different bytes", left: []byte{0x2a}, right: []byte{0x2b}, equal: false},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			left := &Constant{Value: types.NewBinaryLiteralDatum(tt.left), RetType: newBinaryLiteralFieldType()}
++			right := &Constant{Value: types.NewBinaryLiteralDatum(tt.right), RetType: newBinaryLiteralFieldType()}
++			require.Equal(t, tt.equal, left.Equal(ctx, right))
++			require.Equal(t, tt.equal, right.Equal(ctx, left))
++			require.Equal(t, tt.equal, left.Equals(right))
++		})
++	}
++}
++
+ func TestConstantHashEquals(t *testing.T) {
+ 	// Test for Hash64 interface
+ 	cst1 := &Constant{Value: types.NewIntDatum(2333), RetType: newIntFieldType()}
+diff --git a/pkg/planner/core/issuetest/BUILD.bazel b/pkg/planner/core/issuetest/BUILD.bazel
+index 283dfb1..4045a7c 100644
+--- a/pkg/planner/core/issuetest/BUILD.bazel
++++ b/pkg/planner/core/issuetest/BUILD.bazel
+@@ -4,13 +4,14 @@ go_test(
+     name = "issuetest_test",
+     timeout = "moderate",
+     srcs = [
++        "issue73843_test.go",
+         "main_test.go",
+         "panicrisk_tier2_test.go",
+         "planner_issue_test.go",
+     ],
+     data = glob(["testdata/**"]),
+     flaky = True,
+-    shard_count = 8,
++    shard_count = 9,
+     deps = [
+         "//pkg/errno",
+         "//pkg/parser",
 diff --git a/pkg/planner/core/issuetest/issue73843_test.go b/pkg/planner/core/issuetest/issue73843_test.go
 new file mode 100644
-index 0000000..b9c1c18
+index 0000000..96a100a
 --- /dev/null
 +++ b/pkg/planner/core/issuetest/issue73843_test.go
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,46 @@
 +// Copyright 2026 PingCAP, Inc.
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -47,13 +97,6 @@ index 0000000..b9c1c18
 +	"github.com/pingcap/tidb/pkg/testkit"
 +)
 +
-+// TestIssue73843 checks that MIN/MAX over binary/hex literals of the same
-+// numeric value but different byte widths are not deduplicated into a single
-+// aggregate column. Before the fix, Constant.Equal compared binary literals by
-+// numeric value (Datum.Compare strips leading zero bytes), so b'101010' (0x2A)
-+// and x'00002A' (0x00002A) were merged and both returned whichever literal
-+// appeared first in the SELECT list.
-+// https://github.com/pingcap/tidb/issues/73843
 +func TestIssue73843(t *testing.T) {
 +	store, _ := testkit.CreateMockStoreAndDomain(t)
 +	tk := testkit.NewTestKit(t, store)
@@ -62,24 +105,19 @@ index 0000000..b9c1c18
 +	tk.MustExec("create table binary_agg (id int primary key, a int not null, key ia(a, id))")
 +	tk.MustExec("insert into binary_agg (id, a) values (1, 1), (2, 1), (3, 2)")
 +
-+	// Isolated aggregates preserve each literal's own byte width.
 +	tk.MustQuery("select hex(min(b'101010')), hex(max(b'101010')) from binary_agg").
 +		Check(testkit.Rows("2A 2A"))
 +	tk.MustQuery("select hex(min(x'00002A')), hex(max(x'00002A')) from binary_agg").
 +		Check(testkit.Rows("00002A 00002A"))
 +
-+	// Short literal first: each aggregate must keep its own bytes.
 +	tk.MustQuery("select hex(min(b'101010')) as short_min, hex(min(x'00002A')) as long_min, " +
 +		"hex(max(b'101010')) as short_max, hex(max(x'00002A')) as long_max from binary_agg").
 +		Check(testkit.Rows("2A 00002A 2A 00002A"))
 +
-+	// Long literal first: result must not depend on SELECT column order.
 +	tk.MustQuery("select hex(min(x'00002A')) as long_min, hex(min(b'101010')) as short_min, " +
 +		"hex(max(x'00002A')) as long_max, hex(max(b'101010')) as short_max from binary_agg").
 +		Check(testkit.Rows("00002A 2A 00002A 2A"))
 +
-+	// Explicit CAST(... AS BINARY) control stays distinct.
 +	tk.MustQuery("select hex(min(cast(b'101010' as binary))), hex(min(cast(x'00002A' as binary))) from binary_agg").
 +		Check(testkit.Rows("2A 00002A"))
 +}
-\ No newline at end of file
