@@ -177,3 +177,4 @@ jobs:
           results/*_failed.txt
           tidb-sha.txt
         retention-days: 30
+# reindex
