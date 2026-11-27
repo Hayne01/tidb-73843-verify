@@ -118,7 +118,7 @@ new file mode 100644
 +		Check(testkit.Rows("2A 00002A"))
 +
 +	tk.MustQuery("select id, hex(min(b'101010')), hex(min(x'00002A')) " +
-+		"from binary_agg group by id order by id limit 3").
++		"from (select * from binary_agg order by id limit 3) as t group by id order by id").
 +		Check(testkit.Rows("1 2A 00002A", "2 2A 00002A", "3 2A 00002A"))
 +
 +	tk.MustQuery("select b'101010' = x'00002A', hex(b'101010'), hex(x'00002A')").
