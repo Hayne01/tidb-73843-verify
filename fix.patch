@@ -70,7 +70,7 @@ diff --git a/pkg/planner/core/issuetest/issue73843_test.go b/pkg/planner/core/is
 new file mode 100644
 --- /dev/null
 +++ b/pkg/planner/core/issuetest/issue73843_test.go
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,57 @@
 +// Copyright 2026 PingCAP, Inc.
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -109,6 +109,14 @@ new file mode 100644
 +	tk.MustQuery("select hex(min(x'00002A')), hex(max(x'00002A')) from binary_agg").
 +		Check(testkit.Rows("00002A 00002A"))
 +
++	streamAggQuery := "select /*+ STREAM_AGG() */ id, hex(min(b'101010')), hex(min(x'00002A')) " +
++		"from (select * from binary_agg order by id limit 3) as t group by id order by id"
++	plan := tk.MustQuery("explain format='brief' " + streamAggQuery)
++	plan.CheckContain("StreamAgg")
++	plan.CheckNotContain("HashAgg")
++	tk.MustQuery(streamAggQuery).
++		Check(testkit.Rows("1 2A 00002A", "2 2A 00002A", "3 2A 00002A"))
++
 +	tk.MustQuery("select hex(min(b'101010')) as short_min, hex(min(x'00002A')) as long_min, " +
 +		"hex(max(b'101010')) as short_max, hex(max(x'00002A')) as long_max from binary_agg").
 +		Check(testkit.Rows("2A 00002A 2A 00002A"))
@@ -119,11 +127,4 @@ new file mode 100644
 +
 +	tk.MustQuery("select hex(min(cast(b'101010' as binary))), hex(min(cast(x'00002A' as binary))) from binary_agg").
 +		Check(testkit.Rows("2A 00002A"))
-+
-+	streamAggQuery := "select /*+ STREAM_AGG() */ id, hex(min(b'101010')), hex(min(x'00002A')) " +
-+		"from (select * from binary_agg order by id limit 3) as t group by id order by id"
-+	tk.MustQuery("explain format='brief' " + streamAggQuery).CheckContain("StreamAgg")
-+	tk.MustQuery("explain format='brief' " + streamAggQuery).CheckNotContain("HashAgg")
-+	tk.MustQuery(streamAggQuery).
-+		Check(testkit.Rows("1 2A 00002A", "2 2A 00002A", "3 2A 00002A"))
 +}
