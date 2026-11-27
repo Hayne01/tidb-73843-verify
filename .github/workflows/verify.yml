@@ -96,7 +96,10 @@ jobs:
         cd "${SRC_DIR}"
         go test -tags=intest -run '^TestIssue73843$' -count=1 -timeout 900s ./pkg/planner/core/issuetest/ > "${RESULTS_DIR}/issue_before.log" 2>&1 && rc=0 || rc=$?
         echo "issue_before_exit=${rc}" | tee -a "${RESULTS_DIR}/issue_before.log"
-        if [ "${rc}" -ne 0 ] && grep -q -- '--- FAIL: TestIssue73843' "${RESULTS_DIR}/issue_before.log"; then
+        if [ "${rc}" -ne 0 ] && \
+           grep -q -- '--- FAIL: TestIssue73843' "${RESULTS_DIR}/issue_before.log" && \
+           grep -Fq 'expected: "[2A 00002A 2A 00002A]\n"' "${RESULTS_DIR}/issue_before.log" && \
+           grep -Fq 'actual  : "[2A 2A 2A 2A]\n"' "${RESULTS_DIR}/issue_before.log"; then
           echo "WRONG_RESULT_BEFORE" > "${RESULTS_DIR}/issue_before.verdict"
         elif [ "${rc}" -eq 0 ]; then
           echo "UNEXPECTED_PASS_BEFORE" > "${RESULTS_DIR}/issue_before.verdict"
@@ -193,8 +196,28 @@ jobs:
         [ "${ua}" = "CORRECT_AFTER" ] || { echo "::error::unit test not correct after fix (${ua})"; ok=0; }
         [ "${ia}" = "CORRECT_AFTER" ] || { echo "::error::issue test not correct after fix (${ia})"; ok=0; }
         for pkg in agg expr; do
+          case "${pkg}" in
+            agg) package_path='github.com/pingcap/tidb/pkg/expression/aggregation' ;;
+            expr) package_path='github.com/pingcap/tidb/pkg/expression' ;;
+          esac
           base="${pkg}_baseline_failed.txt"
           patched="${pkg}_patched_failed.txt"
+          base_log="${pkg}_baseline.log"
+          patched_log="${pkg}_patched.log"
+          for log in "${base_log}" "${patched_log}"; do
+            if grep -Eq '\[build failed\]|^panic:|^fatal error:|^test timed out' "${log}"; then
+              echo "::error::${log} contains a build or package-level failure"; ok=0
+            fi
+            if ! grep -Eq "^(ok|FAIL)[[:space:]]+${package_path}([[:space:]]|$)" "${log}"; then
+              echo "::error::${log} has no valid package result"; ok=0
+            fi
+          done
+          if grep -Eq "^FAIL[[:space:]]+${package_path}([[:space:]]|$)" "${base_log}" && [ ! -s "${base}" ]; then
+            echo "::error::${pkg} baseline failed without named test failures"; ok=0
+          fi
+          if grep -Eq "^FAIL[[:space:]]+${package_path}([[:space:]]|$)" "${patched_log}" && [ ! -s "${patched}" ]; then
+            echo "::error::${pkg} patched package failed without named test failures"; ok=0
+          fi
           echo "${pkg} baseline failed: $(tr '\n' ' ' < "${base}")"
           echo "${pkg} patched failed:  $(tr '\n' ' ' < "${patched}")"
           while read -r t; do
@@ -207,18 +230,23 @@ jobs:
         if ! grep -q '^ok[[:space:]]' issuetest_patched.log; then
           echo "::error::issuetest package did not pass"; ok=0
         fi
-        {
-          echo "# tidb#73843 final runtime verification"
-          echo "- pingcap/tidb master commit: $(cat ${GITHUB_WORKSPACE}/tidb-sha.txt)"
-          echo "- Constant.Equal unit test: before=${ub}, after=${ua}"
-          echo "- TestIssue73843: before=${ib}, after=${ia}"
-          echo "- aggregation new failures: 0"
-          echo "- expression new failures: 0"
-          echo "- issuetest package: $(grep -E '^(ok|FAIL)[[:space:]]' issuetest_patched.log | tail -n 1)"
-        } >> "$GITHUB_STEP_SUMMARY"
         if [ "${ok}" = "1" ]; then
+          {
+            echo "# tidb#73843 final runtime verification"
+            echo "- pingcap/tidb master commit: $(cat ${GITHUB_WORKSPACE}/tidb-sha.txt)"
+            echo "- Constant.Equal unit test: before=${ub}, after=${ua}"
+            echo "- TestIssue73843: before=${ib}, after=${ia}"
+            echo "- aggregation new failures: 0"
+            echo "- expression new failures: 0"
+            echo "- issuetest package: $(grep -E '^(ok|FAIL)[[:space:]]' issuetest_patched.log | tail -n 1)"
+          } >> "$GITHUB_STEP_SUMMARY"
           echo "PASS: #73843 reproduced before fix and correct after; no new aggregation/expression failures." | tee -a "$GITHUB_STEP_SUMMARY"
         else
+          {
+            echo "# tidb#73843 final runtime verification"
+            echo "- Constant.Equal unit test: before=${ub}, after=${ua}"
+            echo "- TestIssue73843: before=${ib}, after=${ia}"
+          } >> "$GITHUB_STEP_SUMMARY"
           echo "FAIL: verification assertions failed." >> "$GITHUB_STEP_SUMMARY"
           exit 1
         fi
