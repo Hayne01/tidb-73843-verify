@@ -98,8 +98,8 @@ jobs:
         echo "issue_before_exit=${rc}" | tee -a "${RESULTS_DIR}/issue_before.log"
         if [ "${rc}" -ne 0 ] && \
            grep -q -- '--- FAIL: TestIssue73843' "${RESULTS_DIR}/issue_before.log" && \
-           grep -Fq 'expected: "[1 2A 00002A\n2 2A 00002A\n3 2A 00002A]\n"' "${RESULTS_DIR}/issue_before.log" && \
-           grep -Fq 'actual  : "' "${RESULTS_DIR}/issue_before.log"; then
+           grep -Fq 'expected: "[1 2A 00002A\n2 2A 00002A\n3 2A 00002A\n"' "${RESULTS_DIR}/issue_before.log" && \
+           grep -Fq 'actual  : "[1 2A 2A\n2 2A 2A\n3 2A 2A\n"' "${RESULTS_DIR}/issue_before.log"; then
           echo "WRONG_RESULT_BEFORE" > "${RESULTS_DIR}/issue_before.verdict"
         elif [ "${rc}" -eq 0 ]; then
           echo "UNEXPECTED_PASS_BEFORE" > "${RESULTS_DIR}/issue_before.verdict"
