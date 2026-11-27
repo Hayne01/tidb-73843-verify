@@ -1,0 +1,179 @@
+name: Verify tidb#73843 (MIN/MAX binary-literal aggregate dedup)
+
+# Scratch runtime verification ONLY. Builds pingcap/tidb@master, reproduces the
+# wrong-result BEFORE the fix (MIN/MAX over different-width binary literals get
+# deduplicated, results depend on SELECT column order), applies the fix, shows
+# correct stable results AFTER, and checks pkg/expression for no regression.
+# Never commits to or opens a PR against pingcap/tidb upstream.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-73843-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    steps:
+    - name: Free Disk Space
+      run: |
+        df -h /
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL || true
+        df -h /
+
+    - name: Checkout pingcap/tidb (master)
+      uses: actions/checkout@v4
+      with:
+        repository: pingcap/tidb
+        ref: master
+        path: tidb
+        fetch-depth: 1
+
+    - name: Checkout verification tools (this repo)
+      uses: actions/checkout@v4
+      with:
+        path: tools
+
+    - name: Setup Go
+      uses: actions/setup-go@v5
+      with:
+        go-version-file: tidb/go.mod
+        cache-dependency-path: tidb/go.sum
+
+    - name: Resolve parameters
+      run: |
+        set -euo pipefail
+        sha=$(git -C tidb rev-parse HEAD)
+        {
+          echo "SRC_DIR=${GITHUB_WORKSPACE}/tidb"
+          echo "TOOLS_DIR=${GITHUB_WORKSPACE}/tools"
+          echo "RESULTS_DIR=${GITHUB_WORKSPACE}/results"
+          echo "TIDB_SHA=${sha}"
+          echo "GOFLAGS=-p=2"
+        } | tee -a "$GITHUB_ENV"
+        mkdir -p "${GITHUB_WORKSPACE}/results"
+        echo "tidb master commit: ${sha}"
+        printf '%s\n' "${sha}" > "${GITHUB_WORKSPACE}/tidb-sha.txt"
+        go version
+
+    - name: Download modules
+      run: |
+        set -eo pipefail
+        cd "${SRC_DIR}" && go mod download
+
+    - name: Add #73843 regression test (test-only, no code fix yet)
+      run: |
+        set -eo pipefail
+        cd "${SRC_DIR}"
+        git apply --verbose --include='pkg/planner/core/issuetest/issue73843_test.go' "${TOOLS_DIR}/fix.patch"
+        ls -l pkg/planner/core/issuetest/issue73843_test.go
+
+    - name: BEFORE fix - run TestIssue73843 (expect wrong-result FAIL)
+      run: |
+        set -uo pipefail
+        cd "${SRC_DIR}"
+        go test -run TestIssue73843 -count=1 -timeout 900s ./pkg/planner/core/issuetest/ > "${RESULTS_DIR}/test_before.log" 2>&1 && rc=0 || rc=$?
+        echo "test_before_exit=${rc}" | tee -a "${RESULTS_DIR}/test_before.log"
+        echo "=== before tail ==="; tail -n 45 "${RESULTS_DIR}/test_before.log" || true
+        if [ "${rc}" -ne 0 ] && grep -q "FAIL: TestIssue73843" "${RESULTS_DIR}/test_before.log"; then
+          echo "WRONG_RESULT_BEFORE" > "${RESULTS_DIR}/test_before.verdict"
+        elif [ "${rc}" -ne 0 ]; then
+          echo "FAILED_BEFORE_OTHER" > "${RESULTS_DIR}/test_before.verdict"
+        else
+          echo "UNEXPECTED_PASS_BEFORE" > "${RESULTS_DIR}/test_before.verdict"
+        fi
+        cat "${RESULTS_DIR}/test_before.verdict"
+
+    - name: BEFORE fix - pkg/expression baseline (no-regression reference)
+      run: |
+        set -uo pipefail
+        cd "${SRC_DIR}"
+        go test -count=1 -timeout 900s ./pkg/expression/ > "${RESULTS_DIR}/expr_baseline.log" 2>&1 && rc=0 || rc=$?
+        echo "expr_baseline_exit=${rc}" | tee -a "${RESULTS_DIR}/expr_baseline.log"
+        tail -n 15 "${RESULTS_DIR}/expr_baseline.log" || true
+
+    - name: Apply code fix
+      run: |
+        set -eo pipefail
+        cd "${SRC_DIR}"
+        git apply --verbose --include='pkg/expression/constant.go' "${TOOLS_DIR}/fix.patch"
+        echo "=== binary-literal byte guard now present ==="; grep -n "KindBinaryLiteral && y.Value.Kind" pkg/expression/constant.go
+
+    - name: AFTER fix - run TestIssue73843 (expect PASS)
+      run: |
+        set -uo pipefail
+        cd "${SRC_DIR}"
+        go test -run TestIssue73843 -count=1 -timeout 900s ./pkg/planner/core/issuetest/ > "${RESULTS_DIR}/test_after.log" 2>&1 && rc=0 || rc=$?
+        echo "test_after_exit=${rc}" | tee -a "${RESULTS_DIR}/test_after.log"
+        echo "=== after tail ==="; tail -n 20 "${RESULTS_DIR}/test_after.log" || true
+        if [ "${rc}" -eq 0 ] && grep -q "ok " "${RESULTS_DIR}/test_after.log"; then
+          echo "CORRECT_AFTER" > "${RESULTS_DIR}/test_after.verdict"
+        else
+          echo "STILL_WRONG_AFTER" > "${RESULTS_DIR}/test_after.verdict"
+        fi
+        cat "${RESULTS_DIR}/test_after.verdict"
+
+    - name: AFTER fix - pkg/expression (no-regression)
+      run: |
+        set -uo pipefail
+        cd "${SRC_DIR}"
+        go test -count=1 -timeout 900s ./pkg/expression/ > "${RESULTS_DIR}/expr_patched.log" 2>&1 && rc=0 || rc=$?
+        echo "expr_patched_exit=${rc}" | tee -a "${RESULTS_DIR}/expr_patched.log"
+        tail -n 15 "${RESULTS_DIR}/expr_patched.log" || true
+
+    - name: Assert before/after contrast and no-regression
+      run: |
+        set -uo pipefail
+        cd "${RESULTS_DIR}"
+        ok=1
+        tb=$(cat test_before.verdict 2>/dev/null || echo MISSING)
+        ta=$(cat test_after.verdict 2>/dev/null || echo MISSING)
+        echo "test_before=${tb} test_after=${ta}"
+        if [ "${tb}" != "WRONG_RESULT_BEFORE" ]; then
+          echo "::error::TestIssue73843 did not fail with wrong result before fix (${tb})."; ok=0
+        fi
+        if [ "${ta}" != "CORRECT_AFTER" ]; then
+          echo "::error::TestIssue73843 not correct after fix (${ta})."; ok=0
+        fi
+        grep -E '^--- FAIL:' expr_baseline.log | sed -E 's/^--- FAIL: ([^ ]+).*/\1/' | sort -u > expr_baseline_failed.txt || true
+        grep -E '^--- FAIL:' expr_patched.log  | sed -E 's/^--- FAIL: ([^ ]+).*/\1/' | sort -u > expr_patched_failed.txt || true
+        echo "expr baseline failed: $(tr '\n' ' ' < expr_baseline_failed.txt)"
+        echo "expr patched failed:  $(tr '\n' ' ' < expr_patched_failed.txt)"
+        while read -r t; do
+          [ -z "$t" ] && continue
+          if ! grep -qx "$t" expr_baseline_failed.txt; then
+            echo "::error::new pkg/expression test failure after fix: '$t'"; ok=0
+          fi
+        done < expr_patched_failed.txt
+        {
+          echo "# tidb#73843 runtime verification"
+          echo "- pingcap/tidb master commit: $(cat ${GITHUB_WORKSPACE}/tidb-sha.txt)"
+          echo "- TestIssue73843: before=${tb}, after=${ta}"
+          echo "- pkg/expression no-regression: baseline_failed=$(wc -l < expr_baseline_failed.txt), patched_failed=$(wc -l < expr_patched_failed.txt)"
+        } >> "$GITHUB_STEP_SUMMARY"
+        if [ "${ok}" = "1" ]; then
+          echo "PASS: #73843 wrong result reproduced before fix and correct after; pkg/expression no-regression." | tee -a "$GITHUB_STEP_SUMMARY"
+        else
+          echo "FAIL: verification assertions failed." >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+        fi
+
+    - name: Upload logs
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: verify-73843-logs
+        path: |
+          results/*.log
+          results/*.verdict
+          results/*_failed.txt
+          tidb-sha.txt
+        retention-days: 30
