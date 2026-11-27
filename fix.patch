@@ -1,8 +1,7 @@
 diff --git a/pkg/expression/constant.go b/pkg/expression/constant.go
-index 3dc6d53..9957af6 100644
 --- a/pkg/expression/constant.go
 +++ b/pkg/expression/constant.go
-@@ -515,6 +515,10 @@ func (c *Constant) Equal(ctx EvalContext, b Expression) bool {
+@@ -515,6 +515,10 @@
  	if err1 != nil || err2 != nil {
  		return false
  	}
@@ -14,10 +13,9 @@ index 3dc6d53..9957af6 100644
  	if err != nil || con != 0 {
  		return false
 diff --git a/pkg/expression/constant_test.go b/pkg/expression/constant_test.go
-index 31d9b2b..56fa701 100644
 --- a/pkg/expression/constant_test.go
 +++ b/pkg/expression/constant_test.go
-@@ -559,6 +559,31 @@ func TestSpecificConstant(t *testing.T) {
+@@ -559,6 +559,31 @@
  	require.Equal(t, null.RetType.GetDecimal(), 0)
  }
  
@@ -50,10 +48,9 @@ index 31d9b2b..56fa701 100644
  	// Test for Hash64 interface
  	cst1 := &Constant{Value: types.NewIntDatum(2333), RetType: newIntFieldType()}
 diff --git a/pkg/planner/core/issuetest/BUILD.bazel b/pkg/planner/core/issuetest/BUILD.bazel
-index 283dfb1..4045a7c 100644
 --- a/pkg/planner/core/issuetest/BUILD.bazel
 +++ b/pkg/planner/core/issuetest/BUILD.bazel
-@@ -4,13 +4,14 @@ go_test(
+@@ -4,13 +4,14 @@
      name = "issuetest_test",
      timeout = "moderate",
      srcs = [
@@ -71,10 +68,9 @@ index 283dfb1..4045a7c 100644
          "//pkg/parser",
 diff --git a/pkg/planner/core/issuetest/issue73843_test.go b/pkg/planner/core/issuetest/issue73843_test.go
 new file mode 100644
-index 0000000..96a100a
 --- /dev/null
 +++ b/pkg/planner/core/issuetest/issue73843_test.go
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,53 @@
 +// Copyright 2026 PingCAP, Inc.
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -120,4 +116,11 @@ index 0000000..96a100a
 +
 +	tk.MustQuery("select hex(min(cast(b'101010' as binary))), hex(min(cast(x'00002A' as binary))) from binary_agg").
 +		Check(testkit.Rows("2A 00002A"))
++
++	tk.MustQuery("select id, hex(min(b'101010')), hex(min(x'00002A')) " +
++		"from binary_agg group by id order by id limit 3").
++		Check(testkit.Rows("1 2A 00002A", "2 2A 00002A", "3 2A 00002A"))
++
++	tk.MustQuery("select b'101010' = x'00002A', hex(b'101010'), hex(x'00002A')").
++		Check(testkit.Rows("1 2A 00002A"))
 +}
