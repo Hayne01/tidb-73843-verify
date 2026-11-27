@@ -80,7 +80,7 @@ jobs:
       run: |
         set -uo pipefail
         cd "${SRC_DIR}"
-        go test -run TestIssue73843 -count=1 -timeout 900s ./pkg/planner/core/issuetest/ > "${RESULTS_DIR}/test_before.log" 2>&1 && rc=0 || rc=$?
+        go test -tags=intest -run TestIssue73843 -count=1 -timeout 900s ./pkg/planner/core/issuetest/ > "${RESULTS_DIR}/test_before.log" 2>&1 && rc=0 || rc=$?
         echo "test_before_exit=${rc}" | tee -a "${RESULTS_DIR}/test_before.log"
         echo "=== before tail ==="; tail -n 45 "${RESULTS_DIR}/test_before.log" || true
         if [ "${rc}" -ne 0 ] && grep -q "FAIL: TestIssue73843" "${RESULTS_DIR}/test_before.log"; then
@@ -96,7 +96,7 @@ jobs:
       run: |
         set -uo pipefail
         cd "${SRC_DIR}"
-        go test -count=1 -timeout 900s ./pkg/expression/ > "${RESULTS_DIR}/expr_baseline.log" 2>&1 && rc=0 || rc=$?
+        go test -tags=intest -count=1 -timeout 900s ./pkg/expression/ > "${RESULTS_DIR}/expr_baseline.log" 2>&1 && rc=0 || rc=$?
         echo "expr_baseline_exit=${rc}" | tee -a "${RESULTS_DIR}/expr_baseline.log"
         tail -n 15 "${RESULTS_DIR}/expr_baseline.log" || true
 
@@ -111,7 +111,7 @@ jobs:
       run: |
         set -uo pipefail
         cd "${SRC_DIR}"
-        go test -run TestIssue73843 -count=1 -timeout 900s ./pkg/planner/core/issuetest/ > "${RESULTS_DIR}/test_after.log" 2>&1 && rc=0 || rc=$?
+        go test -tags=intest -run TestIssue73843 -count=1 -timeout 900s ./pkg/planner/core/issuetest/ > "${RESULTS_DIR}/test_after.log" 2>&1 && rc=0 || rc=$?
         echo "test_after_exit=${rc}" | tee -a "${RESULTS_DIR}/test_after.log"
         echo "=== after tail ==="; tail -n 20 "${RESULTS_DIR}/test_after.log" || true
         if [ "${rc}" -eq 0 ] && grep -q "ok " "${RESULTS_DIR}/test_after.log"; then
@@ -125,7 +125,7 @@ jobs:
       run: |
         set -uo pipefail
         cd "${SRC_DIR}"
-        go test -count=1 -timeout 900s ./pkg/expression/ > "${RESULTS_DIR}/expr_patched.log" 2>&1 && rc=0 || rc=$?
+        go test -tags=intest -count=1 -timeout 900s ./pkg/expression/ > "${RESULTS_DIR}/expr_patched.log" 2>&1 && rc=0 || rc=$?
         echo "expr_patched_exit=${rc}" | tee -a "${RESULTS_DIR}/expr_patched.log"
         tail -n 15 "${RESULTS_DIR}/expr_patched.log" || true
 
@@ -177,4 +177,3 @@ jobs:
           results/*_failed.txt
           tidb-sha.txt
         retention-days: 30
-# reindex
